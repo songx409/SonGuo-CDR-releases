@@ -1,7 +1,7 @@
 <Addon>
   <Name>SonGuo-CDR</Name>
   <Guid>cb7e6e1c-20fa-4e4e-9065-b2cf3ed5e5bb</Guid>
-  <Version>0.2.1.0</Version>
+  <Version>0.2.2.0</Version>
   <Description>SonGuo CorelDRAW productivity tools (2026/X8)</Description>
   <UI>
     <AppUI>AppUI.xslt</AppUI>
