@@ -1,0 +1,20 @@
+松果 CDR 插件 · 本地 OCR 引擎
+================================
+
+本目录下的 models/ 包含 PaddleOCR 官方发布的预训练模型及其字符字典：
+
+  PP-OCRv5_det_mobile_infer.onnx   检测（移动版，约 4.6MB）
+  PP-OCRv5_rec_mobile_infer.onnx   识别（移动版，约 16MB）
+  PP-OCRv5_det_server_infer.onnx   检测（服务器版，高精度，约 84MB）
+  PP-OCRv5_rec_server_infer.onnx   识别（服务器版，高精度，约 81MB）
+  ch_PP-OCRv4_cls_infer.onnx       方向分类（0°/180°，约 0.6MB）
+  ppocrv5_dict.txt                 字符字典
+
+mobile 与 server 由调用方通过 --precision 选择：0 用 mobile（快），1 用 server（准）。
+server 模型缺失时会自动回落到 mobile。
+
+来源: https://github.com/PaddlePaddle/PaddleOCR
+许可: Apache License 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+
+run_ocr.py 为松果自研的推理实现，不含 OpenCV / pyclipper / shapely 依赖，
+仅使用 NumPy、ONNX Runtime 与 Pillow 完成相同的 PP-OCRv5 推理流程。
