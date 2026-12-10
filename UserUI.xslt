@@ -5,7 +5,7 @@
                 exclude-result-prefixes="frmwrk">
   <xsl:output method="xml" encoding="UTF-8" indent="yes" />
   <frmwrk:uiconfig>
-    <frmwrk:compositeNode xPath="/uiConfig/commandBars/commandBarData[@guid='9a5426d6-48f6-4d5d-bb2f-7e8f74bd1e3c']" />
+    <frmwrk:compositeNode xPath="/uiConfig/commandBars/commandBarData[@guid='9a5426d7-48f6-4d5d-bb2f-7e8f74bd1e3c']" />
     <!-- CorelDRAW's Dockers/Window menu. This gives users a visible fallback
          when a custom toolbar has been compressed by the current workspace. -->
     <frmwrk:compositeNode xPath="/uiConfig/commandBars/commandBarData[@guid='3eaa9bbe-28fd-4672-9128-02974ee96332']" />
