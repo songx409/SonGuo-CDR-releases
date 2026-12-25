@@ -30,11 +30,8 @@ if os.path.isdir(_SHARED):
 import numpy as np
 from PIL import Image
 
-try:
-    import onnxruntime as ort
-except Exception as exc:  # pragma: no cover - 依赖缺失时给出可读信息
-    sys.stderr.write("onnxruntime 加载失败: %s\n" % exc)
-    raise
+sys.path.insert(0, os.path.dirname(ROOT))
+from inference import Session, configure
 
 # ---- 与 PaddleOCR 对齐的固定参数 ------------------------------------------
 # 检测输入长边上限。PaddleOCR 的默认值是 960，那是给"整幅照片里几行大字"准备的；
@@ -63,13 +60,20 @@ CLS_THRESH = 0.9
 # 基础图像工具
 # ==========================================================================
 
-def load_bgr(path):
+def load_bgr(path, font_sample=False):
     """读图为 BGR uint8（PaddleOCR 全程用 cv2 的 BGR 通道顺序）。"""
     image = Image.open(path)
-    if image.mode in ("RGBA", "LA", "PA"):
+    if image.mode in ("RGBA", "LA", "PA") or (font_sample and "transparency" in image.info):
         rgba = image.convert("RGBA")
         flat = Image.new("RGB", rgba.size, (255, 255, 255))
-        flat.paste(rgba, mask=rgba.split()[3])
+        alpha = rgba.getchannel("A")
+        if font_sample:
+            # 透明底上的白字合成到白纸会消失。边缘和内部都有透明像素时按透明度识字。
+            mask = np.asarray(alpha)
+            border = np.concatenate((mask[0], mask[-1], mask[:, 0], mask[:, -1]))
+            if np.mean(border < 32) > 0.5 and np.mean(mask < 32) > 0.25:
+                rgba = (0, 0, 0)
+        flat.paste(rgba, (0, 0, *flat.size), mask=alpha)
         image = flat
     else:
         image = image.convert("RGB")
@@ -328,7 +332,7 @@ def crop_quad(source_image, box):
 class TextDetector(object):
     def __init__(self, model_path, limit_side_len=DET_LIMIT_SIDE_LEN,
                  max_pixels=DET_MAX_PIXELS):
-        self.session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        self.session = Session(model_path)
         self.input_name = self.session.get_inputs()[0].name
         self.limit_side_len = float(limit_side_len)
         self.max_pixels = float(max_pixels)
@@ -403,7 +407,7 @@ class TextDetector(object):
 
 class TextClassifier(object):
     def __init__(self, model_path):
-        self.session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        self.session = Session(model_path)
         self.input_name = self.session.get_inputs()[0].name
 
     def _normalize(self, bgr):
@@ -438,7 +442,7 @@ class TextClassifier(object):
 
 class TextRecognizer(object):
     def __init__(self, model_path, dict_path):
-        self.session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        self.session = Session(model_path)
         self.input_name = self.session.get_inputs()[0].name
         with open(dict_path, "rb") as handle:
             lines = handle.readlines()
@@ -758,13 +762,21 @@ def main():
         if not os.path.isfile(path):
             raise FileNotFoundError("缺少 OCR 模型文件: %s" % path)
 
-    bgr = load_bgr(args.image)
+    bgr = load_bgr(args.image, font_sample=bool(args.whole_fallback))
     height, width = bgr.shape[:2]
 
+    # Small pages and mobile models finish faster without DirectML startup.
+    configure(suffix == 'server' and width * height >= 3000000, min_vram=3800)
     detector = TextDetector(det_path)
     raw_boxes, tile_count = detect_boxes(detector, bgr, tile_mode=bool(args.tiles))
     if args.merge_lines:
         boxes = sort_boxes(merge_same_line(raw_boxes))
+        # 单行保留合并，避免把一个标题拆成几个单字。多行海报上的并排标题、
+        # 小字标注常用不同字体，字体比对需要各自原始的位置和方向。
+        if args.whole_fallback and len(raw_boxes) > len(boxes):
+            heights = sorted((np.ptp(box[:, 1]) for box in raw_boxes), reverse=True)
+            if len(boxes) > 1 or len(raw_boxes) >= 4 or (len(heights) > 1 and heights[0] > 3 * heights[1]):
+                boxes = sort_boxes(raw_boxes)
     else:
         boxes = sort_boxes(raw_boxes)
     if tile_count > 1:

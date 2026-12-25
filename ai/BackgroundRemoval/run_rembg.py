@@ -11,7 +11,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, "python"))
 
 import numpy as np
-import onnxruntime as ort
+sys.path.insert(0, os.path.dirname(ROOT))
+from inference import Session, configure
 from PIL import Image, ImageFilter, ImageOps
 
 
@@ -68,7 +69,7 @@ def build_session(model_path):
     单张模式下每张图都要起一次进程，所以 50 张就是 50 次模型加载（实测单张
     17 秒、第二次仍要 18 秒，几乎全是加载开销）；批处理把它摊到 N 张上。
     """
-    return ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+    return Session(model_path)
 
 
 def process_one(session, input_path, output_path, meta_path, options):
@@ -184,6 +185,8 @@ def main():
     if not os.path.isfile(model_path):
         raise FileNotFoundError("Offline background-removal engine file is missing.")
 
+    # BiRefNet graph compilation exhausted a 6 GB card. Amortize it across batches.
+    configure(bool(args.batch), min_vram=11000)
     session = build_session(model_path)
 
     if args.batch:
