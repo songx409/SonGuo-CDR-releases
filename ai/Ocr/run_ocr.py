@@ -19,6 +19,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -63,17 +64,18 @@ CLS_THRESH = 0.9
 def load_bgr(path, font_sample=False):
     """读图为 BGR uint8（PaddleOCR 全程用 cv2 的 BGR 通道顺序）。"""
     image = Image.open(path)
-    if image.mode in ("RGBA", "LA", "PA") or (font_sample and "transparency" in image.info):
+    if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
         rgba = image.convert("RGBA")
         flat = Image.new("RGB", rgba.size, (255, 255, 255))
         alpha = rgba.getchannel("A")
-        if font_sample:
-            # 透明底上的白字合成到白纸会消失。边缘和内部都有透明像素时按透明度识字。
+        flat.paste(rgba, (0, 0), mask=alpha)
+        # 透明底的白字合成到白纸会消失。普通识别仅在合成后整幅图都接近白色时
+        # 改用透明度作墨迹；字体比对沿用原来的透明底处理。
+        if font_sample or min(low for low, _ in flat.getextrema()) >= 224:
             mask = np.asarray(alpha)
             border = np.concatenate((mask[0], mask[-1], mask[:, 0], mask[:, -1]))
             if np.mean(border < 32) > 0.5 and np.mean(mask < 32) > 0.25:
-                rgba = (0, 0, 0)
-        flat.paste(rgba, (0, 0, *flat.size), mask=alpha)
+                flat = alpha.point(lambda value: 255 - value).convert("RGB")
         image = flat
     else:
         image = image.convert("RGB")
@@ -726,6 +728,71 @@ def meaningful_count(text):
     return sum(1 for char in text if char.isalnum())
 
 
+def normalize_middle_dot(text):
+    # 不同缩放下模型会在中、日文间隔号之间跳动。只统一汉字之间的点，
+    # 保留含假名的日文、外文和项目符号。
+    if "・" not in text or re.search(r"[\u3041-\u309f\u30a1-\u30fa\uff66-\uff9f]", text):
+        return text
+    return re.sub(r"(?<=[\u4e00-\u9fff])・(?=[\u4e00-\u9fff])", "·", text)
+
+
+def recover_single_line(bgr, lines, recognizer, drop_score):
+    """紧裁的横排标题可能只检出几个高分碎片。用原始像素重读，补回漏字和行内标点。"""
+    height, width = bgr.shape[:2]
+    if width < 3 * height or width * height > DET_MAX_PIXELS:
+        return lines
+
+    # 只处理纯色底的一条墨迹带。用通道色差找墨迹，兼容浅色字和深色底。
+    border = np.concatenate((bgr[0], bgr[-1], bgr[:, 0], bgr[:, -1]))
+    background = np.median(border, axis=0).astype(np.int16)
+    if np.mean(np.max(np.abs(border - background), axis=1) > 24) > 0.2:
+        return lines
+    ink = np.max(np.abs(bgr - background), axis=2) > 24
+    rows = _runs_of_row(ink.any(axis=1))
+    if len(rows) != 1:
+        return lines
+    top, bottom = rows[0]
+    columns = _runs_of_row(ink.any(axis=0))
+    left, right = columns[0][0], columns[-1][1]
+    ink_height = bottom - top
+    # 只看真实空白：漏检的字和间隔号都仍有墨迹，分栏之间则有整段空白。
+    if ink_height < 8 or not 3 * ink_height <= right - left <= 48 * ink_height:
+        return lines
+    if any(b[0] - a[1] > 0.75 * ink_height for a, b in zip(columns, columns[1:])):
+        return lines
+
+    # 高清图上的笔画可能被单独误读成低分字符，位置也会偏离行中心。
+    # 只用可信的文字框核验行方向、长度和阅读顺序。
+    reliable = max(drop_score, 0.85)
+    parts = [line for line in lines if line["score"] >= reliable and meaningful_count(line["text"])]
+    middle = (top + bottom) / 2
+    for part in parts:
+        x0, y0, x1, y1 = part["box"]
+        if len(parts) == 1 and x1 - x0 >= 0.8 * (right - left):
+            return lines
+        if not y0 <= middle <= y1 or y1 - y0 >= (x1 - x0) * VERTICAL_BOX_RATIO:
+            return lines
+
+    text, score = recognizer([bgr[top:bottom, left:right]])[0]
+    # 高清导出的浅色字有时只检出间隔号。没有可靠片段可以比对时，
+    # 要求更高置信度和至少两个有效字符，防止把边线或图形当作一行文字。
+    if not parts:
+        reliable = max(reliable, 0.93)
+    minimum = sum(meaningful_count(p["text"]) for p in parts) if parts else 2
+    if score < reliable or meaningful_count(text) < minimum:
+        return lines
+    # 碎片原来按从上到下输出，重读后必须按水平位置依次保留高置信文字。
+    compact = "".join(normalize_middle_dot(text).split())
+    offset = 0
+    for part in sorted(parts, key=lambda item: item["box"][0]):
+        fragment = "".join(normalize_middle_dot(part["text"]).split())
+        start = compact.find(fragment, offset)
+        if start < 0:
+            return lines
+        offset = start + len(fragment)
+    return [{"text": text.strip(), "score": round(score, 4), "box": [left, top, right, bottom]}]
+
+
 def main():
     parser = argparse.ArgumentParser(description="SonGuo local OCR")
     parser.add_argument("--image", required=True)
@@ -836,7 +903,11 @@ def main():
                     "score": round(whole_score, 4),
                     "box": [0, 0, width, height],
                 }]
+    elif args.merge_lines:
+        lines = recover_single_line(bgr, lines, recognizer, args.drop_score)
 
+    for line in lines:
+        line["text"] = normalize_middle_dot(line["text"])
     payload = {"width": width, "height": height, "lines": lines}
     with open(args.output, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False)
